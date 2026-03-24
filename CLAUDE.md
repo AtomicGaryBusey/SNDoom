@@ -4,132 +4,90 @@
 
 Build a fully playable version of DOOM that runs entirely within a ServiceNow PDI (Personal Developer Instance), using only native ServiceNow platform objects. The game executes in the browser, served from and persisted by the NOW platform.
 
-## Architecture Overview
+## Current State
 
-SNDoom is a **scoped application** (`x_<prefix>_sn_doom`) deployed to a dedicated PDI. All game assets, logic, and UI live inside ServiceNow-native records.
+**Fully working.** DOOM runs with audio on `https://<instance>/sn_doom.do` with:
+- Dwasm/PrBoomX engine (WebAssembly + OPL2 audio via SDL2_mixer)
+- Leaderboard with server-side persistence (Scripted REST API + custom table)
+- One-command deployment to any PDI via `tools/install.sh`
+- ServiceNow-themed Easter eggs in browser console
 
-### The Golden Path (validated by RFI-001)
+## Architecture
 
-**UI Page with `direct=true`** is the primary game surface. This gives us:
-- Raw HTML served without Jelly template processing (no `${}` / `$[]` interference)
-- No SN framework injection (no jQuery, Prototype.js, GlideAjax globals, AMB polling)
-- No keyboard handler conflicts (SN hotkeys not registered)
-- Clean full-viewport rendering (no navigation frame)
-- Standard browser APIs only — exactly what a game engine needs
+**UI Page (`direct=true`)** serves a minimal HTML shell. All JavaScript loads externally from attachments — never inline JS (SN XML-parses even direct pages).
 
-**Scripted REST API** is the CSP fallback. If CSP blocks WASM on the UI Page, we serve the entire game HTML from a Scripted REST API endpoint where we control all response headers including `Content-Security-Policy`.
+**4 attachments** on the UI Page record:
+- `sndoom_dwasm_bootstrap.js` (15KB) — Module setup, leaderboard UI, keepalive
+- `dwasm_index.js` (198KB) — Emscripten runtime with preload manifest
+- `dwasm_index.wasm` (1.9MB) — PrBoomX DOOM engine
+- `dwasm_index.data` (4.5MB) — doom1.wad + prboomx.wad + config
 
-### ServiceNow Objects Used
+**Scripted REST API** at `/api/sndoom/sndoom_api`:
+- `GET /health` — session keepalive
+- `GET /leaderboard` — top scores from `u_x_sndoom_score` table
+- `POST /leaderboard` — submit score
 
-| Object Type | Table | Purpose |
-|---|---|---|
-| **UI Page** (`direct=true`) | `sys_ui_page` | Main game page — raw HTML5 + Canvas + JS |
-| **Scripted REST API** | `sys_ws_operation` | Game backend (save/load/leaderboard) + CSP fallback |
-| **Script Include** | `sys_script_include` | Server-side logic for Scripted REST handlers |
-| **Attachment** | `sys_attachment` | WAD file storage (DOOM1.WAD, ~4MB) attached to UI Page record |
-| **Custom Table** | `x_sndoom_*` | Leaderboard, save games, player profiles |
-| **System Property** | `sys_properties` | Game configuration |
-
-**NOT used:** UI Scripts (`sys_ui_script`) — with `direct=true`, `<g:requires>` doesn't work. All JS is inlined or loaded via `<script src>` from attachments/REST endpoints. Service Portal is also out — more restrictive, not less.
-
-### Rendering Approach
-
-**Primary:** WebAssembly (doom.wasm — minimal, no Emscripten dependency)
-**Fallback:** Pure JS renderer (doom-js) if WASM blocked by CSP
-
-### Client-Server Communication
-
-On a `direct=true` page, **GlideAjax is NOT available** (no SN client framework loaded). All server communication uses:
-
-- **`fetch()` to Scripted REST API** — save/load game state, leaderboard CRUD
-- **`fetch()` to Attachment API** — WAD file retrieval: `GET /api/now/attachment/<id>/file` with `{credentials: 'same-origin'}`
-- **Keepalive timer** — `setInterval` every 15 min hitting a lightweight endpoint to prevent 60-min session timeout
-
-## Development Phases
-
-1. **Phase 0 — PDI Setup & CSP Test**: Provision fresh PDI, check CSP headers for `'unsafe-eval'`, test WASM instantiation
-2. **Phase 1 — Proof of Concept**: Get DOOM rendering in a `direct=true` UI Page
-3. **Phase 2 — Native Integration**: All assets in SN objects, Scripted REST API backend, WAD from attachment
-4. **Phase 3 — Polish**: Leaderboards, save states, ServiceNow-themed Easter eggs
-5. **Phase 4 — Hardening**: Performance tuning, multi-browser testing, Update Set export
+**Script Include** `SNDoom_Leaderboard` — server-side CRUD for scores.
 
 ## PDI Policy
 
 - Do not connect to, query, or modify any unrelated PDIs you may have access to.
-- SNDoom gets its own dedicated PDI — request a fresh one for this project.
-- Credentials for the SNDoom PDI go in `.env` (gitignored).
+- SNDoom uses its own dedicated PDI. Credentials in `.env` (gitignored).
 
-## Key Technical Constraints
+## Key Technical Rules
 
-### ServiceNow Platform (confirmed by RFI-001, Researcher)
-- **`direct=true` on UI Page** bypasses Jelly but NOT CSP. CSP is set at HTTP layer via `glide.security.use_csp`.
-- **CSP typically includes `'unsafe-eval'`** because SN's own framework needs eval. This means WASM *should* work. **Must test empirically on our PDI.**
-- **If CSP blocks WASM**, serve game page from Scripted REST API with custom `Content-Security-Policy` header — full control over response headers.
-- **Attachment API** max size: 1024 MB (sys_property). WAD (4MB) is trivial. Fetch via `/api/now/attachment/<id>/file` with session cookie.
-- **No rate limits on PDI Scripted REST APIs** (confirmed finding F34).
-- **Session timeout: 60 min** (`glide.ui.session_timeout`). Need keepalive.
-- **`localStorage` available** (5-10MB per origin). Prefix keys with `sndoom_`.
-- **`requestAnimationFrame`** works normally, not overridden.
-- **`fetch()` not intercepted** on direct pages. No CSRF wrapper.
-- **AudioContext/WebAudio** — no SN interference.
-- **Web Workers** available. **SharedArrayBuffer** requires custom COOP/COEP headers (Scripted REST API only).
-- **ServiceNow caches JS aggressively** — flush via `cache.do` during dev.
-- **Deploy via Table API** (Basic Auth) during dev. Export as Update Set for distribution.
+### NEVER Inline JavaScript in UI Pages
+Even with `direct=true`, SN XML-parses the HTML field. `<`, `&&`, template literals in inline `<script>` blocks cause a **silent blank white page**. Always load JS from attachments via `<script src="/api/now/attachment/<id>/file">`.
 
-### DOOM Engine
-- **doom.wasm** (jacobenget/doom.wasm): 4 exports, 10 imports, ~16MB with shareware WAD.
-- **DOOM1.WAD** (shareware) is freely distributable.
-- Game loop: `initGame()` → per-frame `tickGame()` with input callbacks.
-- Rendering target: HTML5 `<canvas>` with 2D context or WebGL.
+### Emscripten Preload Manifest Lives in index.js
+When rebuilding Dwasm with changed `wasm/fs/` contents, both `index.js` AND `index.data` must be re-uploaded. The JS contains the file manifest (names, offsets, sizes). The data file is just raw concatenated bytes.
+
+### Building prboomx.wad Requires Native Pre-Build
+Dwasm's `data/` subdirectory is skipped for Emscripten builds. Must build `rdatawad` natively first, generate `prboomx.wad`, copy to `wasm/fs/`, then do the Emscripten build.
+
+### Attachment IDs Are Instance-Specific
+The bootstrap JS contains hardcoded attachment sys_ids. When deploying to a new PDI, `tools/install.sh` generates a fresh bootstrap with the correct IDs for that instance.
 
 ## File Structure
 
 ```
 SNDoom/
-├── CLAUDE.md              # This file
-├── RFI/                   # Requests for information to other agents
-├── docs/                  # Architecture docs, design decisions
+├── README.md              # User-facing docs
+├── CLAUDE.md              # This file (agent context)
+├── .env                   # PDI credentials (gitignored)
+├── RFI/                   # Cross-agent information requests + responses
+├── docs/architecture.md   # Detailed technical design
 ├── src/
-│   ├── servicenow/        # SN-native code
-│   │   ├── ui_pages/      # UI Page HTML (direct=true, no Jelly)
-│   │   ├── script_includes/ # Server-side logic
-│   │   ├── rest_api/      # Scripted REST API definitions
-│   │   └── tables/        # Table schemas (XML or JSON)
-│   ├── engine/            # DOOM engine (WASM build or JS port)
-│   └── assets/            # Non-WAD assets (CSS, images, sounds)
-├── tools/                 # Build/deploy scripts
-│   ├── deploy.sh          # Push SN objects to PDI via Table API
-│   └── pull.sh            # Pull SN objects from PDI for version control
-└── tests/                 # Test scripts (CSP probe, WASM smoke test)
+│   ├── servicenow/
+│   │   └── ui_pages/
+│   │       ├── sn_doom.html                  # UI Page HTML shell
+│   │       ├── sndoom_dwasm_bootstrap.js     # Bootstrap + leaderboard + Easter eggs
+│   │       └── sndoom_engine.js              # v1 engine (retired, no audio)
+│   └── engine/
+│       ├── doom.wasm                         # v1 binary (retired)
+│       └── dwasm-src/                        # Dwasm source
+│           ├── build/                        # Emscripten output (index.js/wasm/data)
+│           ├── build-native/                 # Native build (rdatawad, prboomx.wad)
+│           └── wasm/fs/                      # Preloaded filesystem (WADs + config)
+└── tools/
+    ├── install.sh         # One-command PDI deployment
+    └── deploy.sh          # Granular deployment helpers
 ```
-
-## Coding Standards
-
-- All server-side code uses `GlideRecordSecure` for user-facing data access.
-- Client-side JS: ES6+, zero framework dependencies (direct page = clean environment).
-- Script Includes: prefix with `SNDoom_`.
-- Custom tables: scoped app prefix (e.g., `x_<prefix>_sn_doom_leaderboard`).
-- REST API endpoints: `/api/x/<prefix>/sn_doom/...`
 
 ## Quick Reference
 
 ```bash
-# Deploy a UI Page to PDI via Table API
-curl -X POST "https://<instance>.service-now.com/api/now/table/sys_ui_page" \
-  -u "admin:<password>" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"sn_doom","html":"<html>...</html>","direct":true}'
+# Deploy to a PDI
+./tools/install.sh https://devXXXXXX.service-now.com admin 'password'
 
-# Upload WAD as attachment to UI Page
-curl -X POST "https://<instance>.service-now.com/api/now/attachment/file?table_name=sys_ui_page&table_sys_id=<page_sys_id>&file_name=DOOM1.WAD" \
-  -u "admin:<password>" \
-  -H "Content-Type: application/octet-stream" \
-  --data-binary @DOOM1.WAD
+# Rebuild engine after changes
+cd src/engine/dwasm-src/build
+emcmake cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+emmake make -j$(sysctl -n hw.ncpu)
 
 # Flush SN cache during development
-# Navigate to: https://<instance>.service-now.com/cache.do
+# Browse to: https://<instance>.service-now.com/cache.do
 
-# First test on new PDI: check CSP header
-# DevTools → Network → load any page → inspect Content-Security-Policy response header
-# Look for 'unsafe-eval' in script-src directive
+# Test leaderboard API
+curl -u admin:pass https://<instance>/api/sndoom/sndoom_api/leaderboard
 ```

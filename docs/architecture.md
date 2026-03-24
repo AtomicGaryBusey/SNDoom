@@ -9,52 +9,56 @@
 │  ┌────────────────────────────────────────────────────┐  │
 │  │         UI Page (direct=true) — sn_doom.do         │  │
 │  │                                                     │  │
-│  │  ┌──────────┐  ┌──────────┐  ┌─────────────────┐  │  │
-│  │  │  <canvas> │  │  WASM    │  │  Game Loop      │  │  │
-│  │  │  320x200  │  │  Engine  │  │  (rAF-based)    │  │  │
-│  │  │  (scaled) │  │  doom.wasm│ │                  │  │  │
-│  │  └──────────┘  └──────────┘  └─────────────────┘  │  │
+│  │  ┌──────────┐  ┌───────────────┐  ┌─────────────┐  │  │
+│  │  │  <canvas> │  │  Dwasm/PrBoomX│  │  Emscripten │  │  │
+│  │  │  (scaled) │  │  index.wasm   │  │  index.js   │  │  │
+│  │  └──────────┘  └───────────────┘  └─────────────┘  │  │
 │  │                                                     │  │
 │  │  ┌──────────┐  ┌──────────┐  ┌─────────────────┐  │  │
-│  │  │  Input   │  │  Audio   │  │  Session        │  │  │
-│  │  │  Handler │  │  WebAudio│  │  Keepalive      │  │  │
-│  │  │  (keybd) │  │  API     │  │  (15min ping)   │  │  │
+│  │  │  Input   │  │  OPL2    │  │  Leaderboard    │  │  │
+│  │  │  Keybd + │  │  Audio   │  │  Overlay (F1)   │  │  │
+│  │  │  Mouse   │  │  SDL2    │  │                  │  │  │
 │  │  └──────────┘  └──────────┘  └─────────────────┘  │  │
+│  │                                                     │  │
+│  │  ┌──────────────────────────────────────────────┐  │  │
+│  │  │  Bootstrap JS: Module setup, locateFile,     │  │  │
+│  │  │  leaderboard UI, Easter eggs, keepalive      │  │  │
+│  │  └──────────────────────────────────────────────┘  │  │
 │  └────────────────────────────────────────────────────┘  │
 │              │                            │               │
 │         fetch()                      fetch()              │
-│         + credentials:               + credentials:       │
-│           same-origin                  same-origin        │
+│         credentials:                 credentials:         │
+│         same-origin                  same-origin          │
 └─────────┬────────────────────────────┬───────────────────┘
           │                            │
           ▼                            ▼
 ┌─────────────────────┐  ┌─────────────────────────────────┐
 │   Attachment API     │  │      Scripted REST API          │
-│                      │  │      /api/x/.../sn_doom/        │
+│                      │  │      /api/sndoom/sndoom_api     │
 │  /api/now/attachment │  │                                  │
-│  /<id>/file          │  │  GET  /state/{save_id}          │
-│                      │  │  POST /state                     │
-│  Returns: DOOM1.WAD  │  │  GET  /leaderboard              │
-│  (binary, ~4MB)      │  │  POST /leaderboard              │
-│                      │  │  GET  /health  (keepalive)      │
-└─────────────────────┘  └──────────┬───────────────────────┘
+│  /<id>/file          │  │  GET  /health   (keepalive)     │
+│                      │  │  GET  /leaderboard              │
+│  Serves:             │  │  POST /leaderboard              │
+│  • index.wasm 1.9MB  │  └──────────┬───────────────────────┘
+│  • index.data 4.5MB  │             │
+│  • index.js   198KB  │             ▼
+│  • bootstrap  15KB   │  ┌──────────────────────┐
+└─────────────────────┘  │   SNDoom_Leaderboard   │
+                         │   (Script Include)     │
+                         └──────────┬─────────────┘
                                     │
                                     ▼
                          ┌──────────────────────┐
-                         │   Script Includes     │
+                         │  u_x_sndoom_score     │
+                         │  (Custom Table)       │
                          │                       │
-                         │  SNDoom_GameState     │
-                         │  SNDoom_Leaderboard   │
-                         │  SNDoom_Config        │
-                         └──────────┬────────────┘
-                                    │
-                                    ▼
-                         ┌──────────────────────┐
-                         │   Custom Tables       │
-                         │                       │
-                         │  x_*_sn_doom_save     │
-                         │  x_*_sn_doom_score    │
-                         │  x_*_sn_doom_config   │
+                         │  u_player_name        │
+                         │  u_level              │
+                         │  u_kills              │
+                         │  u_secrets            │
+                         │  u_difficulty          │
+                         │  u_completion_time     │
+                         │  u_score              │
                          └───────────────────────┘
 ```
 
@@ -62,22 +66,18 @@
 
 ### 1. UI Page: `sn_doom` (direct=true)
 
-The game's entry point. A single HTML page containing:
+A minimal HTML shell with inline styles only. Zero JavaScript inline — all JS is loaded externally from attachments via `<script src>`.
 
-- **Inline `<style>`**: Fullscreen canvas styling, loading screen CSS
-- **Inline `<script>`**: Bootstrap code that:
-  1. Shows a loading screen
-  2. Fetches the WASM module (or loads JS fallback)
-  3. Fetches DOOM1.WAD from Attachment API
-  4. Initializes the engine
-  5. Starts the game loop
-  6. Starts the session keepalive timer
-
-Because `direct=true` serves raw HTML, we have zero SN framework overhead. The page is indistinguishable from a standalone web app, but served from and authenticated by ServiceNow.
+Contains:
+- Loading spinner and status elements
+- `<canvas>` for game rendering
+- `<textarea>` for engine console output
+- Leaderboard overlay `<div>` (hidden by default)
+- Single `<script src="/api/now/attachment/<bootstrap_id>/file">` tag
 
 **Access URL:** `https://<instance>.service-now.com/sn_doom.do`
 
-#### Why direct=true (RFI-001 findings)
+#### Why direct=true
 
 | Concern | Without direct=true | With direct=true |
 |---|---|---|
@@ -87,160 +87,120 @@ Because `direct=true` serves raw HTML, we have zero SN framework overhead. The p
 | Nav frame | Header + sidebar rendered | Full viewport |
 | Performance | AMB heartbeat polling | Zero background traffic |
 
-### 2. WASM Engine Loading
+#### Critical: XML Parsing Still Applies
 
-```
-Phase 0: CSP Check
-├── If 'unsafe-eval' in CSP script-src → load doom.wasm directly
-├── If WASM blocked → try Scripted REST API delivery (custom CSP header)
-└── If still blocked → fall back to pure JS engine (doom-js)
+Even with `direct=true`, ServiceNow XML-parses the HTML field before serving. Any XML-unsafe characters in inline `<script>` or `<style>` blocks (`<`, `&&`, template literals) cause a **silent blank white page** with zero console output.
 
-Phase 1: Asset Loading
-├── fetch('/api/now/attachment/<wasm_id>/file') → WebAssembly.instantiate()
-└── fetch('/api/now/attachment/<wad_id>/file')  → ArrayBuffer → engine.loadWAD()
+**Solution:** Never inline JavaScript. Load all JS from attachments via `<script src>`.
 
-Phase 2: Engine Init
-├── initGame(wadBuffer)
-├── Create <canvas>, get 2D context
-├── Register keyboard event listeners
-└── Start requestAnimationFrame loop
+### 2. Bootstrap JS (sndoom_dwasm_bootstrap.js)
 
-Phase 3: Game Loop (per frame)
-├── tickGame() → engine processes frame
-├── Read framebuffer → putImageData on canvas
-└── Process audio callbacks → WebAudio API
-```
+Loaded first. Responsibilities:
 
-### 3. Scripted REST API: `/api/x/<scope>/sn_doom`
+1. **Define `window.Module`** — Emscripten's configuration object, must exist before index.js loads
+2. **`locateFile()`** — Redirects Emscripten's .wasm and .data fetches to SN Attachment API URLs
+3. **Leaderboard overlay** — F1 toggle, fetch scores from REST API, submit form with score calculation
+4. **Easter eggs** — ServiceNow-themed MOTD messages in browser console
+5. **Session keepalive** — Pings `/api/sndoom/sndoom_api/health` every 15 minutes
+6. **Dynamic script load** — Creates `<script>` element to load Emscripten runtime from attachment
 
-All server communication goes through this API since GlideAjax is unavailable on direct pages.
+### 3. Emscripten Runtime (index.js, 198KB)
 
-#### Endpoints
+Auto-generated by Emscripten build. Contains:
+- WASM module loader and compiler
+- Preload file manifest (maps filenames to byte offsets in index.data)
+- SDL2 bindings for audio/video/input
+- Virtual filesystem (MEMFS + IDBFS for save persistence)
+- Uses `Module.locateFile()` to find .wasm and .data files
 
-| Method | Path | Purpose | Auth |
-|---|---|---|---|
-| `GET` | `/health` | Keepalive ping (prevents session timeout) | Session |
-| `GET` | `/state/{id}` | Load saved game state | Session |
-| `POST` | `/state` | Save game state | Session |
-| `DELETE` | `/state/{id}` | Delete a save | Session |
-| `GET` | `/leaderboard` | Get top scores | Session |
-| `POST` | `/leaderboard` | Submit score | Session |
-| `GET` | `/config` | Get game configuration | Session |
+### 4. DOOM Engine (index.wasm, 1.9MB)
 
-#### Response Format
+PrBoomX compiled to WebAssembly. Features:
+- Full DOOM gameplay (shareware episode via embedded doom1.wad)
+- OPL2 synthesized music via DBOPL library
+- Sound effects via SDL2_mixer
+- Mouse look with pointer lock
+- Save/load via Emscripten IDBFS (browser IndexedDB)
 
-```json
-{
-  "status": "ok",
-  "data": { ... }
-}
-```
+### 5. Game Data (index.data, 4.5MB)
 
-### 4. Script Includes
+Emscripten preloaded virtual filesystem containing:
+- `doom1.wad` — Shareware DOOM IWAD (4.2MB)
+- `prboomx.wad` — PrBoomX engine resources (470KB)
+- `defaults/prboomX.cfg` — Default configuration (OPL2 audio, 1366x768)
 
-**`SNDoom_GameState`** — Save/load game state
-- `saveState(userId, stateJSON)` → inserts/updates `x_*_sn_doom_save`
-- `loadState(userId, saveId)` → retrieves save record
-- `listStates(userId)` → lists user's saves
-- Uses `GlideRecordSecure` — users can only access their own saves
+### 6. Scripted REST API: `/api/sndoom/sndoom_api`
 
-**`SNDoom_Leaderboard`** — High score management
-- `submitScore(userId, level, time, kills)` → inserts to `x_*_sn_doom_score`
-- `getTopScores(level, limit)` → sorted query
-- Uses `GlideRecordSecure` — all users can read, only write own scores
+All server communication uses `fetch()` with `{credentials: 'same-origin'}`.
 
-**`SNDoom_Config`** — Game configuration
-- `getConfig()` → reads system properties for resolution, controls, audio defaults
-
-### 5. Custom Tables
-
-**`x_*_sn_doom_save`** — Save game slots
-| Field | Type | Purpose |
+| Method | Path | Purpose |
 |---|---|---|
-| `player` | Reference (sys_user) | Who saved |
-| `slot_name` | String | Display name ("Quicksave", "E1M3 checkpoint") |
-| `game_state` | Large text | JSON-serialized engine state |
-| `level` | String | Current level (E1M1, etc.) |
-| `created` | DateTime | When saved |
+| `GET` | `/health` | Keepalive ping (prevents 90-min session timeout) |
+| `GET` | `/leaderboard` | Get top scores, optional `?level=E1M1&limit=10` |
+| `POST` | `/leaderboard` | Submit score (JSON body) |
 
-**`x_*_sn_doom_score`** — Leaderboard
-| Field | Type | Purpose |
+### 7. Script Include: `SNDoom_Leaderboard`
+
+Server-side score management using `GlideRecord`:
+- `submitScore(params)` — Insert to `u_x_sndoom_score`
+- `getTopScores(level, limit)` — Query sorted by score descending
+
+### 8. Custom Table: `u_x_sndoom_score`
+
+| Column | Type | Purpose |
 |---|---|---|
-| `player` | Reference (sys_user) | Who scored |
-| `level` | String | Level completed |
-| `completion_time` | Integer | Seconds to complete |
-| `kills` | Integer | Enemy kill count |
-| `secrets` | Integer | Secrets found |
-| `difficulty` | Choice | Skill level |
+| `u_player_name` | String(100) | Display name |
+| `u_level` | String(20) | Level identifier (E1M1, etc.) |
+| `u_kills` | Integer | Enemy kill count |
+| `u_secrets` | Integer | Secrets found |
+| `u_difficulty` | String(40) | Skill level name |
+| `u_completion_time` | Integer | Seconds to complete |
+| `u_score` | Integer | Computed: kills*100 + secrets*500 - time*2 |
 
-### 6. Session Keepalive
+Extends `task` (inherits sys_created_on, sys_updated_on, etc.)
 
-```javascript
-// Ping every 15 minutes to prevent 60-min session timeout
-const KEEPALIVE_MS = 15 * 60 * 1000;
-setInterval(() => {
-    fetch('/api/x/<scope>/sn_doom/health', {
-        credentials: 'same-origin'
-    }).catch(() => {
-        // Session expired — show re-login prompt
-        showSessionExpiredOverlay();
-    });
-}, KEEPALIVE_MS);
-```
-
-## CSP Decision Tree
+## Asset Loading Flow
 
 ```
-PDI provisioned
-│
-├── Check CSP: DevTools → Network → Content-Security-Policy header
-│
-├── 'unsafe-eval' in script-src?
-│   ├── YES → WASM works on UI Page. Ship it.
-│   └── NO →
-│       ├── Can we add 'wasm-unsafe-eval' via sys_properties?
-│       │   ├── YES → Add it, WASM works. Ship it.
-│       │   └── NO →
-│       │       ├── Serve game HTML from Scripted REST API
-│       │       │   (full control over Content-Security-Policy header)
-│       │       │   ├── WASM works? → Ship via REST API endpoint
-│       │       │   └── Still blocked? →
-│       │       │       └── Fall back to pure JS engine (doom-js)
-│       │       └── (doom-js has zero CSP issues — it's just JavaScript)
+Browser loads sn_doom.do
+  │
+  ├── SN serves HTML (direct=true, XML-parsed, no Jelly)
+  │
+  ├── HTML has <script src="/api/now/attachment/<bootstrap_id>/file">
+  │     │
+  │     └── Bootstrap JS executes:
+  │           ├── Defines window.Module with locateFile()
+  │           ├── Sets up leaderboard, keepalive, Easter eggs
+  │           └── Creates <script src="/api/now/attachment/<js_id>/file">
+  │                 │
+  │                 └── Emscripten runtime (index.js) executes:
+  │                       ├── Calls Module.locateFile('index.wasm')
+  │                       │     └── fetch('/api/now/attachment/<wasm_id>/file')
+  │                       │           └── WebAssembly.instantiate()
+  │                       ├── Calls Module.locateFile('index.data')
+  │                       │     └── fetch('/api/now/attachment/<data_id>/file')
+  │                       │           └── Unpack to virtual filesystem
+  │                       ├── Mount IDBFS at /dwasm/ for save persistence
+  │                       └── Start DOOM main loop
+  │
+  └── Game running, all assets served from SN Attachment API
 ```
 
-## Deployment Pipeline
+## Deployment
 
-### Development (Table API)
+### One-Command Install
 
 ```bash
-# Create/update UI Page
-curl -X POST "$SN_URL/api/now/table/sys_ui_page" \
-  -u "$SN_USER:$SN_PASS" \
-  -H "Content-Type: application/json" \
-  -d @src/servicenow/ui_pages/sn_doom.json
-
-# Upload WAD attachment
-curl -X POST "$SN_URL/api/now/attachment/file?table_name=sys_ui_page&table_sys_id=$PAGE_ID&file_name=DOOM1.WAD" \
-  -u "$SN_USER:$SN_PASS" \
-  -H "Content-Type: application/octet-stream" \
-  --data-binary @DOOM1.WAD
-
-# Upload WASM module as attachment
-curl -X POST "$SN_URL/api/now/attachment/file?table_name=sys_ui_page&table_sys_id=$PAGE_ID&file_name=doom.wasm" \
-  -u "$SN_USER:$SN_PASS" \
-  -H "Content-Type: application/wasm" \
-  --data-binary @src/engine/doom.wasm
+./tools/install.sh https://devXXXXXX.service-now.com admin 'password'
 ```
 
-### Distribution (Update Set)
+Creates all objects, uploads all assets, generates bootstrap with correct attachment IDs. Idempotent.
 
-Export scoped app as Update Set XML for portability across PDIs.
+### Build Prerequisites
 
-## Open Questions
+Dwasm build artifacts in `src/engine/dwasm-src/build/`:
+- `index.js` — Emscripten runtime
+- `index.wasm` — DOOM engine
+- `index.data` — Preloaded filesystem
 
-1. **WASM on PDI** — Does `'unsafe-eval'` actually allow `WebAssembly.instantiate()`? Needs empirical test.
-2. **WASM module delivery** — Can we store doom.wasm as an attachment and fetch it with correct MIME type, or does `WebAssembly.instantiateStreaming()` require `application/wasm`?
-3. **Audio** — DOOM's audio is MUS format. Need a MUS→MIDI or MUS→WebAudio converter in JS.
-4. **Save state size** — How large is a serialized DOOM engine state? Fits in a GlideRecord large text field?
-5. **Scoped app vendor prefix** — What prefix does our new PDI get? Determines all table/API paths.
+Built via Emscripten + CMake (see README.md for instructions).
