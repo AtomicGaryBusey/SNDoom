@@ -152,7 +152,21 @@
     }
   }
 
-  // F1 toggles leaderboard
+  // Capture all keyboard events on the overlay so they don't reach Emscripten
+  leaderboardEl.addEventListener('keydown', function(e) {
+    if (e.key === 'F1') {
+      toggleLeaderboard();
+    }
+    e.stopPropagation();
+  }, true);
+  leaderboardEl.addEventListener('keyup', function(e) {
+    e.stopPropagation();
+  }, true);
+  leaderboardEl.addEventListener('keypress', function(e) {
+    e.stopPropagation();
+  }, true);
+
+  // F1 toggles leaderboard (global, for opening when overlay is hidden)
   document.addEventListener('keydown', function(e) {
     if (e.key === 'F1') {
       e.preventDefault();
