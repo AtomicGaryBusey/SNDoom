@@ -8,6 +8,7 @@
     data: 'PLACEHOLDER_DATA_SYS_ID'
   };
 
+  var API_BASE = window.location.origin + '/api/sndoom/sndoom_api';
   var origin = window.location.origin;
   function attachUrl(id) { return origin + '/api/now/attachment/' + id + '/file'; }
 
@@ -19,11 +20,169 @@
 
   outputElement.value = '';
 
-  // Define the Emscripten Module object BEFORE index.js loads
+  // ================================================================
+  // Leaderboard Overlay
+  // ================================================================
+  var leaderboardVisible = false;
+  var leaderboardEl = document.getElementById('leaderboard-overlay');
+
+  function fetchLeaderboard() {
+    return fetch(API_BASE + '/leaderboard?limit=10', {
+      credentials: 'same-origin'
+    }).then(function(r) { return r.json(); })
+    .then(function(data) {
+      return (data.result && data.result.scores) ? data.result.scores : [];
+    })['catch'](function() { return []; });
+  }
+
+  function submitScore(params) {
+    return fetch(API_BASE + '/leaderboard', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    }).then(function(r) { return r.json(); })
+    ['catch'](function() { return { result: { success: false } }; });
+  }
+
+  function formatTime(sec) {
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function renderLeaderboard(scores) {
+    var html = '<div style="max-width:600px;margin:0 auto;padding:20px">';
+    html += '<h1 style="text-align:center;color:#b30000;font-size:32px;text-shadow:0 0 15px #800;margin-bottom:5px">SNDOOM LEADERBOARD</h1>';
+    html += '<div style="text-align:center;color:#666;font-size:11px;margin-bottom:20px">Powered by ServiceNow Scripted REST API</div>';
+
+    if (scores.length === 0) {
+      html += '<p style="text-align:center;color:#888">No scores yet. Be the first to rip and tear!</p>';
+    } else {
+      html += '<table style="width:100%;border-collapse:collapse;font-size:14px">';
+      html += '<tr style="color:#b30000;border-bottom:1px solid #333">';
+      html += '<th style="padding:6px;text-align:left">#</th>';
+      html += '<th style="padding:6px;text-align:left">Player</th>';
+      html += '<th style="padding:6px;text-align:left">Level</th>';
+      html += '<th style="padding:6px;text-align:right">Score</th>';
+      html += '<th style="padding:6px;text-align:right">Kills</th>';
+      html += '<th style="padding:6px;text-align:right">Time</th>';
+      html += '<th style="padding:6px;text-align:left">Difficulty</th>';
+      html += '</tr>';
+      for (var i = 0; i < scores.length; i++) {
+        var s = scores[i];
+        var rowColor = i === 0 ? '#e0c040' : (i < 3 ? '#c0c0c0' : '#888');
+        html += '<tr style="color:' + rowColor + ';border-bottom:1px solid #222">';
+        html += '<td style="padding:6px">' + (i + 1) + '</td>';
+        html += '<td style="padding:6px">' + (s.player_name || 'Anonymous') + '</td>';
+        html += '<td style="padding:6px">' + (s.level || '?') + '</td>';
+        html += '<td style="padding:6px;text-align:right">' + (s.score || 0) + '</td>';
+        html += '<td style="padding:6px;text-align:right">' + (s.kills || 0) + '</td>';
+        html += '<td style="padding:6px;text-align:right">' + formatTime(s.completion_time || 0) + '</td>';
+        html += '<td style="padding:6px;font-size:12px">' + (s.difficulty || '?') + '</td>';
+        html += '</tr>';
+      }
+      html += '</table>';
+    }
+
+    // Submit score form
+    html += '<div style="margin-top:20px;border-top:1px solid #333;padding-top:15px">';
+    html += '<h3 style="color:#b30000;margin-bottom:10px">Submit Score</h3>';
+    html += '<div style="display:flex;flex-wrap:wrap;gap:8px">';
+    html += '<input id="lb-name" placeholder="Player Name" value="' + (localStorage.getItem('sndoom_player_name') || '') + '" style="flex:1;min-width:120px;padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace"/>';
+    html += '<input id="lb-level" placeholder="Level (E1M1)" style="width:80px;padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace"/>';
+    html += '<input id="lb-kills" placeholder="Kills" type="number" style="width:60px;padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace"/>';
+    html += '<input id="lb-secrets" placeholder="Secrets" type="number" style="width:70px;padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace"/>';
+    html += '<input id="lb-time" placeholder="Time (sec)" type="number" style="width:80px;padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace"/>';
+    html += '<select id="lb-diff" style="padding:6px;background:#111;color:#e0e0e0;border:1px solid #444;font-family:monospace">';
+    html += '<option>I\'m Too Young to Die</option><option>Hey, Not Too Rough</option><option selected>Hurt Me Plenty</option><option>Ultra-Violence</option><option>Nightmare!</option>';
+    html += '</select>';
+    html += '<button id="lb-submit" style="padding:6px 16px;background:#b30000;color:#fff;border:none;cursor:pointer;font-family:monospace;font-weight:bold">SUBMIT</button>';
+    html += '</div>';
+    html += '<div id="lb-msg" style="color:#888;font-size:12px;margin-top:8px"></div>';
+    html += '</div>';
+
+    html += '<div style="text-align:center;margin-top:15px;color:#444;font-size:11px">Press F1 to close | Scores stored in ServiceNow table u_x_sndoom_score</div>';
+    html += '</div>';
+
+    leaderboardEl.innerHTML = html;
+
+    // Wire up submit button
+    document.getElementById('lb-submit').addEventListener('click', function() {
+      var name = document.getElementById('lb-name').value || 'Anonymous';
+      localStorage.setItem('sndoom_player_name', name);
+      var kills = parseInt(document.getElementById('lb-kills').value) || 0;
+      var secrets = parseInt(document.getElementById('lb-secrets').value) || 0;
+      var time = parseInt(document.getElementById('lb-time').value) || 0;
+      var score = kills * 100 + secrets * 500 - time * 2;
+      if (score < 0) score = 0;
+
+      document.getElementById('lb-msg').textContent = 'Submitting to ServiceNow...';
+      submitScore({
+        player_name: name,
+        level: document.getElementById('lb-level').value || 'E1M1',
+        kills: kills,
+        secrets: secrets,
+        difficulty: document.getElementById('lb-diff').value,
+        completion_time: time,
+        score: score
+      }).then(function(resp) {
+        if (resp.result && resp.result.success) {
+          document.getElementById('lb-msg').textContent = 'Score submitted! (sys_id: ' + resp.result.sys_id + ')';
+          // Refresh leaderboard
+          fetchLeaderboard().then(function(s) { renderLeaderboard(s); });
+        } else {
+          document.getElementById('lb-msg').textContent = 'Submit failed.';
+        }
+      });
+    });
+  }
+
+  function toggleLeaderboard() {
+    leaderboardVisible = !leaderboardVisible;
+    if (leaderboardVisible) {
+      leaderboardEl.style.display = 'block';
+      document.exitPointerLock();
+      fetchLeaderboard().then(function(scores) {
+        renderLeaderboard(scores);
+      });
+    } else {
+      leaderboardEl.style.display = 'none';
+      canvasElement.focus();
+    }
+  }
+
+  // F1 toggles leaderboard
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'F1') {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleLeaderboard();
+    }
+  }, true);
+
+  // ================================================================
+  // Easter Eggs — ServiceNow flavor
+  // ================================================================
+  var SN_MOTD = [
+    'INCIDENT RESOLVED: All demons eliminated.',
+    'Change Request CR0001337: Deploy BFG 9000 to production.',
+    'SLA BREACH: Demon response time exceeded 0.5s.',
+    'ASSIGNMENT: Doomguy (Combat Operations)',
+    'CMDB updated: 1 Cyberdemon decommissioned.',
+    'Knowledge Article: How to clear a room with a shotgun.',
+    'Welcome to ServiceNow. Please categorize your demons.',
+    'Auto-routing ticket to Hell Desk...',
+    'Priority 1 - UAT environment overrun by Imps.',
+    'Workflow: Demon Onboarding -> Shotgun -> Resolved.'
+  ];
+
+  // ================================================================
+  // Emscripten Module
+  // ================================================================
   window.Module = {
     _canLockPointer: true,
 
-    // Tell Emscripten where to find .wasm and .data files
     locateFile: function(path) {
       if (path.endsWith('.wasm')) return attachUrl(ASSETS.wasm);
       if (path.endsWith('.data')) return attachUrl(ASSETS.data);
@@ -78,6 +237,9 @@
       outputElement.style.display = 'none';
       canvasElement.style.display = 'block';
       canvasElement.focus();
+      // Easter egg: show a random SN MOTD in the console
+      var motd = SN_MOTD[Math.floor(Math.random() * SN_MOTD.length)];
+      console.log('%c[ServiceNow] ' + motd, 'color: #81b5a1; font-style: italic;');
     },
 
     showConsole: function() {
@@ -124,9 +286,16 @@
 
     onRuntimeInitialized: function() {
       outputElement.style.display = 'block';
+      console.log('%c╔══════════════════════════════════════╗', 'color: #b30000');
+      console.log('%c║          S N D O O M                 ║', 'color: #b30000; font-weight: bold');
+      console.log('%c║   DOOM on ServiceNow Platform        ║', 'color: #b30000');
+      console.log('%c║   Engine: Dwasm/PrBoomX + OPL2       ║', 'color: #b30000');
+      console.log('%c║   F1: Leaderboard  | Esc: Menu       ║', 'color: #b30000');
+      console.log('%c║   Scores: /api/sndoom/sndoom_api     ║', 'color: #b30000');
+      console.log('%c╚══════════════════════════════════════╝', 'color: #b30000');
+      console.log('%c' + SN_MOTD[Math.floor(Math.random() * SN_MOTD.length)], 'color: #81b5a1; font-style: italic');
     },
 
-    // Pass URL query params as command-line args (for custom WADs, settings)
     arguments: window.location.search.length > 1
       ? window.location.search.substr(1).split('&')
       : []
@@ -142,14 +311,12 @@
     };
   };
 
-  // Session keepalive — ping every 15 min to prevent SN session timeout
+  // Session keepalive via SNDoom REST API
   setInterval(function() {
-    fetch(origin + '/api/now/table/sys_properties?sysparm_limit=1', {
-      credentials: 'same-origin'
-    })['catch'](function() {});
+    fetch(API_BASE + '/health', { credentials: 'same-origin' })['catch'](function() {});
   }, 15 * 60 * 1000);
 
-  // Now dynamically load the Emscripten runtime
+  // Load the Emscripten runtime
   var script = document.createElement('script');
   script.async = true;
   script.src = attachUrl(ASSETS.js);
