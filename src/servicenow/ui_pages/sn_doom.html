@@ -1,0 +1,395 @@
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>SNDoom</title>
+  <style>
+/*<![CDATA[*/
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Courier New', monospace;
+    }
+
+    canvas#DoomGame {
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: none;
+    }
+    canvas#DoomGame:focus { outline: none; }
+
+    #loading-screen {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      color: #b30000;
+    }
+    #loading-screen h1 {
+      font-size: 48px;
+      letter-spacing: 8px;
+      margin-bottom: 20px;
+      text-shadow: 0 0 20px #b30000, 0 0 40px #800000;
+    }
+    #loading-screen .subtitle {
+      color: #666;
+      font-size: 14px;
+      margin-bottom: 40px;
+    }
+    #loading-bar-container {
+      width: 400px;
+      height: 8px;
+      background: #222;
+      border: 1px solid #444;
+    }
+    #loading-bar {
+      height: 100%;
+      width: 0%;
+      background: #b30000;
+      transition: width 0.3s ease;
+    }
+    #loading-status {
+      color: #888;
+      font-size: 12px;
+      margin-top: 12px;
+    }
+    #loading-error {
+      color: #ff4444;
+      font-size: 14px;
+      margin-top: 20px;
+      display: none;
+      max-width: 500px;
+      text-align: center;
+    }
+
+    #session-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.85);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+      color: #fff;
+      font-size: 18px;
+      flex-direction: column;
+    }
+    #session-overlay a {
+      color: #b30000;
+      margin-top: 10px;
+    }
+/*]]>*/
+  </style>
+</head>
+<body>
+  <div id="loading-screen">
+    <h1>SNDOOM</h1>
+    <div class="subtitle">Running on ServiceNow</div>
+    <div id="loading-bar-container">
+      <div id="loading-bar"></div>
+    </div>
+    <div id="loading-status">Initializing...</div>
+    <div id="loading-error"></div>
+  </div>
+
+  <canvas id="DoomGame" tabindex="0"></canvas>
+
+  <div id="session-overlay">
+    <div>Session expired. Please log in again.</div>
+    <a href="javascript:location.reload()">Reload</a>
+  </div>
+
+  <script>
+//<![CDATA[
+    (function() {
+      'use strict';
+
+      var CONFIG = {
+        wasmAttachmentId: 'PLACEHOLDER_WASM_SYS_ID',
+        wasmFallbackUrl: 'doom.wasm',
+        apiBase: window.location.origin,
+        keepaliveInterval: 15 * 60 * 1000,
+        targetFps: 35,
+        autoScale: true
+      };
+
+      var loadingBar = document.getElementById('loading-bar');
+      var loadingStatus = document.getElementById('loading-status');
+      var loadingError = document.getElementById('loading-error');
+      var loadingScreen = document.getElementById('loading-screen');
+
+      function setProgress(pct, msg) {
+        loadingBar.style.width = pct + '%';
+        if (msg) loadingStatus.textContent = msg;
+      }
+
+      function showError(msg) {
+        loadingError.textContent = msg;
+        loadingError.style.display = 'block';
+        loadingStatus.textContent = 'Failed to load.';
+      }
+
+      function buildWasmUrl() {
+        var id = CONFIG.wasmAttachmentId;
+        if (id && id.indexOf('{{') !== 0) {
+          return CONFIG.apiBase + '/api/now/attachment/' + id + '/file';
+        }
+        return CONFIG.wasmFallbackUrl;
+      }
+
+      function fetchBinary(url, label) {
+        return fetch(url, { credentials: 'same-origin' }).then(function(resp) {
+          if (!resp.ok) {
+            throw new Error(label + ': HTTP ' + resp.status + ' ' + resp.statusText);
+          }
+          return resp.arrayBuffer();
+        });
+      }
+
+      var canvas = document.getElementById('DoomGame');
+
+      function scaleCanvas(gameWidth, gameHeight) {
+        if (!CONFIG.autoScale) {
+          canvas.style.width = gameWidth + 'px';
+          canvas.style.height = gameHeight + 'px';
+          return;
+        }
+        var windowW = window.innerWidth;
+        var windowH = window.innerHeight;
+        var scaleX = windowW / gameWidth;
+        var scaleY = windowH / gameHeight;
+        var scale = Math.min(scaleX, scaleY);
+        var w = Math.floor(gameWidth * scale);
+        var h = Math.floor(gameHeight * scale);
+        canvas.style.width = w + 'px';
+        canvas.style.height = h + 'px';
+      }
+
+      function startKeepalive() {
+        setInterval(function() {
+          fetch(CONFIG.apiBase + '/api/now/table/sys_properties?sysparm_limit=1', {
+            credentials: 'same-origin'
+          }).then(function(resp) {
+            if (!resp.ok) {
+              document.getElementById('session-overlay').style.display = 'flex';
+            }
+          })['catch'](function() {
+            document.getElementById('session-overlay').style.display = 'flex';
+          });
+        }, CONFIG.keepaliveInterval);
+      }
+
+      function saveGameWrite(gameSaveId, data) {
+        try {
+          var key = 'sndoom_save_' + gameSaveId;
+          var b64 = btoa(String.fromCharCode.apply(null, data));
+          localStorage.setItem(key, b64);
+          return data.length;
+        } catch (e) {
+          return 0;
+        }
+      }
+
+      function saveGameRead(gameSaveId) {
+        try {
+          var key = 'sndoom_save_' + gameSaveId;
+          var b64 = localStorage.getItem(key);
+          if (!b64) return null;
+          var raw = atob(b64);
+          var arr = new Uint8Array(raw.length);
+          for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+          return arr;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function saveGameSize(gameSaveId) {
+        var key = 'sndoom_save_' + gameSaveId;
+        var b64 = localStorage.getItem(key);
+        if (!b64) return 0;
+        return Math.floor(b64.length * 3 / 4);
+      }
+
+      function boot() {
+        setProgress(5, 'Loading WebAssembly engine...');
+
+        var wasmUrl = buildWasmUrl();
+
+        setProgress(10, 'Fetching doom.wasm (' + wasmUrl.substring(0, 60) + ')...');
+
+        fetchBinary(wasmUrl, 'doom.wasm').then(function(wasmBytes) {
+          setProgress(50, 'WASM loaded (' + wasmBytes.byteLength + ' bytes). Compiling...');
+
+          var moduleMemory = null;
+          var ctx = canvas.getContext('2d');
+          var scratchImageData = null;
+
+          function onGameInit(width, height) {
+            canvas.width = width;
+            canvas.height = height;
+            scratchImageData = ctx.createImageData(width, height);
+            scaleCanvas(width, height);
+            window.addEventListener('resize', function() { scaleCanvas(width, height); });
+          }
+
+          function wadSizes() {}
+          function readWads() {}
+
+          function drawFrame(screenBufferPtr) {
+            var fb = new Uint8Array(moduleMemory.buffer, screenBufferPtr, canvas.width * canvas.height * 4);
+            var pixels = scratchImageData.data;
+            var len = pixels.length;
+            for (var i = 0; i < len; i += 4) {
+              pixels[i]     = fb[i + 2];
+              pixels[i + 1] = fb[i + 1];
+              pixels[i + 2] = fb[i];
+              pixels[i + 3] = 255;
+            }
+            ctx.putImageData(scratchImageData, 0, 0);
+          }
+
+          function timeInMilliseconds() {
+            return BigInt(Math.trunc(performance.now()));
+          }
+
+          function readMemString(ptr, len) {
+            var bytes = new Uint8Array(moduleMemory.buffer, ptr, len);
+            return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          }
+
+          function onInfoMessage(ptr, len) {
+            console.log('[DOOM] ' + readMemString(ptr, len));
+          }
+
+          function onErrorMessage(ptr, len) {
+            console.error('[DOOM] ' + readMemString(ptr, len));
+          }
+
+          function sizeOfSaveGame(id) {
+            return saveGameSize(id);
+          }
+
+          function readSaveGame(id, destPtr) {
+            var data = saveGameRead(id);
+            if (!data) return 0;
+            var dest = new Uint8Array(moduleMemory.buffer, destPtr, data.length);
+            dest.set(data);
+            return data.length;
+          }
+
+          function writeSaveGame(id, dataPtr, length) {
+            var data = new Uint8Array(moduleMemory.buffer, dataPtr, length);
+            return saveGameWrite(id, data);
+          }
+
+          var imports = {
+            loading: {
+              onGameInit: onGameInit,
+              wadSizes: wadSizes,
+              readWads: readWads
+            },
+            ui: {
+              drawFrame: drawFrame
+            },
+            runtimeControl: {
+              timeInMilliseconds: timeInMilliseconds
+            },
+            console: {
+              onInfoMessage: onInfoMessage,
+              onErrorMessage: onErrorMessage
+            },
+            gameSaving: {
+              sizeOfSaveGame: sizeOfSaveGame,
+              readSaveGame: readSaveGame,
+              writeSaveGame: writeSaveGame
+            }
+          };
+
+          setProgress(60, 'Instantiating DOOM engine...');
+
+          return WebAssembly.instantiate(wasmBytes, imports).then(function(result) {
+            var wasm = result.instance.exports;
+            moduleMemory = wasm.memory;
+
+            setProgress(75, 'Building key map...');
+
+            var doomKeyMap = {};
+            doomKeyMap['ArrowLeft']  = wasm.KEY_LEFTARROW.value;
+            doomKeyMap['ArrowRight'] = wasm.KEY_RIGHTARROW.value;
+            doomKeyMap['ArrowUp']    = wasm.KEY_UPARROW.value;
+            doomKeyMap['ArrowDown']  = wasm.KEY_DOWNARROW.value;
+            doomKeyMap[',']          = wasm.KEY_STRAFE_L.value;
+            doomKeyMap['.']          = wasm.KEY_STRAFE_R.value;
+            doomKeyMap['Control']    = wasm.KEY_FIRE.value;
+            doomKeyMap[' ']          = wasm.KEY_USE.value;
+            doomKeyMap['Shift']      = wasm.KEY_SHIFT.value;
+            doomKeyMap['Tab']        = wasm.KEY_TAB.value;
+            doomKeyMap['Escape']     = wasm.KEY_ESCAPE.value;
+            doomKeyMap['Enter']      = wasm.KEY_ENTER.value;
+            doomKeyMap['Backspace']  = wasm.KEY_BACKSPACE.value;
+            doomKeyMap['Alt']        = wasm.KEY_ALT.value;
+
+            function toDoomKey(event) {
+              if (doomKeyMap.hasOwnProperty(event.key)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return doomKeyMap[event.key];
+              }
+              if (event.key.length === 1) {
+                event.preventDefault();
+                event.stopPropagation();
+                return event.key.charCodeAt(0);
+              }
+              return null;
+            }
+
+            document.addEventListener('keydown', function(e) {
+              var k = toDoomKey(e);
+              if (k !== null) wasm.reportKeyDown(k);
+            });
+            document.addEventListener('keyup', function(e) {
+              var k = toDoomKey(e);
+              if (k !== null) wasm.reportKeyUp(k);
+            });
+
+            setProgress(85, 'Initializing DOOM...');
+            wasm.initGame();
+
+            setProgress(100, 'Ready. Rip and tear!');
+
+            setTimeout(function() {
+              loadingScreen.style.display = 'none';
+              canvas.focus();
+            }, 300);
+
+            setInterval(wasm.tickGame, 1000 / CONFIG.targetFps);
+            startKeepalive();
+
+            console.log('[SNDoom] Engine running. DOOM at 35 FPS. Session keepalive active.');
+          });
+
+        })['catch'](function(err) {
+          console.error('[SNDoom] Boot failed:', err);
+          showError('Failed to start: ' + err.message);
+        });
+      }
+
+      boot();
+
+    })();
+//]]>
+  </script>
+</body>
+</html>

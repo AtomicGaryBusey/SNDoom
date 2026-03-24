@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build artifacts
+dist/
+build/
+*.wasm.map
+
+# ServiceNow credentials
+.env
+.env.local
+credentials.json
+profiles.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# WAD files (large binaries - track via LFS or external storage)
+*.wad
+*.WAD
+
+# Backup files
+*.bak
+*.bak.*
