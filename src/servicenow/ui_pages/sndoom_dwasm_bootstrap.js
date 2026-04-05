@@ -10,7 +10,33 @@
 
   var API_BASE = window.location.origin + '/api/sndoom/sndoom_api';
   var origin = window.location.origin;
+
   function attachUrl(id) { return origin + '/api/now/attachment/' + id + '/file'; }
+
+  // ================================================================
+  // CSRF Token — injected server-side by the processor into window.g_ck
+  // ================================================================
+  function snHeaders(extra) {
+    var h = extra || {};
+    if (window.g_ck) h['X-UserToken'] = window.g_ck;
+    return h;
+  }
+
+  // Patch XHR so Emscripten's asset loads include the CSRF token
+  (function() {
+    var _origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function() {
+      this._sndUrl = arguments[1];
+      return _origOpen.apply(this, arguments);
+    };
+    var _origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function() {
+      if (this._sndUrl && this._sndUrl.indexOf('/api/') !== -1 && window.g_ck) {
+        try { this.setRequestHeader('X-UserToken', window.g_ck); } catch(e) {}
+      }
+      return _origSend.apply(this, arguments);
+    };
+  })();
 
   var statusElement = document.getElementById('status');
   var progressElement = document.getElementById('progress');
@@ -28,7 +54,8 @@
 
   function fetchLeaderboard() {
     return fetch(API_BASE + '/leaderboard?limit=10', {
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      headers: snHeaders()
     }).then(function(r) { return r.json(); })
     .then(function(data) {
       return (data.result && data.result.scores) ? data.result.scores : [];
@@ -39,7 +66,7 @@
     return fetch(API_BASE + '/leaderboard', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: snHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params)
     }).then(function(r) { return r.json(); })
     ['catch'](function() { return { result: { success: false } }; });
@@ -327,7 +354,7 @@
 
   // Session keepalive via SNDoom REST API
   setInterval(function() {
-    fetch(API_BASE + '/health', { credentials: 'same-origin' })['catch'](function() {});
+    fetch(API_BASE + '/health', { credentials: 'same-origin', headers: snHeaders() })['catch'](function() {});
   }, 15 * 60 * 1000);
 
   // Load the Emscripten runtime

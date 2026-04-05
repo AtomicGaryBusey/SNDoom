@@ -14,10 +14,12 @@ Build a fully playable version of DOOM that runs entirely within a ServiceNow PD
 
 ## Architecture
 
-**UI Page (`direct=true`)** serves a minimal HTML shell. All JavaScript loads externally from attachments — never inline JS (SN XML-parses even direct pages).
+**Processor** (`sndoom.do`) serves the game as raw HTML outside the SN framework. It injects the session's CSRF token (`g_ck`) server-side, then uses an inline XHR to load the bootstrap JS with `X-UserToken` header. This eliminates the double-login problem that plagues `direct=true` UI pages.
+
+**UI Page (`direct=true`, `sn_doom.do`)** is the legacy entry point — still works for admin users but non-admin users get caught by the Polaris/UI16 navigator. The processor at `sndoom.do` is the primary game URL.
 
 **4 attachments** on the UI Page record:
-- `sndoom_dwasm_bootstrap.js` (15KB) — Module setup, leaderboard UI, keepalive
+- `sndoom_dwasm_bootstrap.js` (15KB) — Module setup, leaderboard UI, keepalive, XHR monkey-patch for CSRF
 - `dwasm_index.js` (198KB) — Emscripten runtime with preload manifest
 - `dwasm_index.wasm` (1.9MB) — PrBoomX DOOM engine
 - `dwasm_index.data` (4.5MB) — doom1.wad + prboomx.wad + config
@@ -38,6 +40,9 @@ Build a fully playable version of DOOM that runs entirely within a ServiceNow PD
 
 ### NEVER Inline JavaScript in UI Pages
 Even with `direct=true`, SN XML-parses the HTML field. `<`, `&&`, template literals in inline `<script>` blocks cause a **silent blank white page**. Always load JS from attachments via `<script src="/api/now/attachment/<id>/file">`.
+
+### Processor Serves the Game, Not the UI Page Directly
+Non-admin users can't access `sn_doom.do` without the Polaris/UI16 navigator intercepting clicks and redirecting. The `sndoom.do` processor bypasses the framework entirely by serving raw `text/html` with `g_processor.writeOutput()`. It also injects `gs.getSessionToken()` into the page so the bootstrap can authenticate REST API calls (attachments, leaderboard) via `X-UserToken` header. Processors are ACL-locked for creation — `install.sh` uses a temporary REST endpoint to create them server-side.
 
 ### Emscripten Preload Manifest Lives in index.js
 When rebuilding Dwasm with changed `wasm/fs/` contents, both `index.js` AND `index.data` must be re-uploaded. The JS contains the file manifest (names, offsets, sizes). The data file is just raw concatenated bytes.

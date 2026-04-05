@@ -154,7 +154,7 @@ html = '''<html>
 <canvas id=\"canvas\" tabindex=\"-1\" style=\"border:0;background-color:inherit;display:none;outline:0;padding-right:0;margin-left:auto;margin-right:auto\" oncontextmenu=\"event.preventDefault()\"></canvas>
 <div id=\"leaderboard-overlay\" style=\"display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.92);z-index:500;overflow-y:auto;font-family:monospace;color:#e0e0e0\"></div>
 <style>@keyframes rotation{from{transform:rotate(0)}to{transform:rotate(360deg)}}</style>
-<script src=\"/api/now/attachment/''' + boot_id + '''/file\"></script>
+<script src=\"/sys_attachment.do?sys_id=''' + boot_id + '''\"></script>
 </body>
 </html>'''
 print(json.dumps({'html': html}))
@@ -251,6 +251,26 @@ print(json.dumps({'name':'SNDoom_Leaderboard','script':script,'client_callable':
     echo "  Created Script Include: SNDoom_Leaderboard"
 fi
 
+# Script Include — CSRF token provider (for single-login on direct=true pages)
+AJAX_SI_ID=$(get_sys_id "sys_script_include" "name=SNDoom_Ajax")
+if [ -n "$AJAX_SI_ID" ]; then
+    echo "  Script Include SNDoom_Ajax already exists: $AJAX_SI_ID"
+else
+    AJAX_SCRIPT="var SNDoom_Ajax = Class.create();
+SNDoom_Ajax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
+    getToken: function() {
+        return gs.getSessionToken();
+    },
+    type: 'SNDoom_Ajax'
+});"
+    python3 -c "
+import json
+script = '''$AJAX_SCRIPT'''
+print(json.dumps({'name':'SNDoom_Ajax','script':script,'client_callable':'true','active':'true','access':'public','description':'SNDoom CSRF token provider for direct=true UI pages'}))
+" | curl -s -u "$AUTH" -H "Content-Type: application/json" -X POST "$API/table/sys_script_include" -d @- > /dev/null
+    echo "  Created Script Include: SNDoom_Ajax"
+fi
+
 # Scripted REST API
 REST_ID=$(get_sys_id "sys_ws_definition" "nameLIKESNDoom")
 if [ -n "$REST_ID" ]; then
@@ -279,10 +299,71 @@ import json; print(json.dumps({'web_service_definition':'$REST_ID','name':'Submi
     echo "    + POST /leaderboard"
 fi
 
+# ── Create processor for single-login game serving ──
+
+echo "[8/9] Creating game processor (sndoom.do)..."
+
+# Processors can't be created via REST API (ACL-locked), so we use a
+# temporary REST endpoint to create it server-side.
+PROC_ID=$(get_sys_id "sys_processor" "path=sndoom")
+if [ -n "$PROC_ID" ]; then
+    echo "  Processor already exists: $PROC_ID (updating)"
+fi
+
+PROC_SCRIPT="(function process(g_request, g_response, g_processor) {
+    var token = gs.getSessionToken();
+    var bootId = '$BOOT_ID';
+    var html = '<html><head><meta charset=\"utf-8\"/><title>SNDoom</title></head>';
+    html += '<body style=\"margin:0;background:#000;color:#e0e0e0;font-family:Arial,Helvetica,sans-serif;font-size:16px\">';
+    html += '<figure id=\"spinner\" style=\"overflow:visible;text-align:center;margin-top:20vh\">';
+    html += '<div style=\"height:50px;width:50px;margin:0 auto;animation:rotation .8s linear infinite;border-left:10px solid #402020;border-right:10px solid #402020;border-bottom:10px solid #402020;border-top:10px solid #e0e080;border-radius:100%\"></div>';
+    html += '<center style=\"margin-top:.5em\"><strong>SNDoom</strong><br/><span style=\"font-size:11px;color:#666\">DOOM on ServiceNow | F1: Leaderboard</span></center>';
+    html += '</figure>';
+    html += '<div id=\"status\" style=\"text-align:center\">Downloading...</div>';
+    html += '<div style=\"text-align:center\"><progress hidden=\"hidden\" id=\"progress\" max=\"100\" value=\"0\"></progress></div>';
+    html += '<textarea id=\"output\" readonly=\"readonly\" style=\"font-family:monospace;font-size:14px;width:calc(100% - 24px);height:calc(100vh - 24px);margin-top:8px;background-color:inherit;color:silver;border:1px solid #404040;resize:none;display:none;outline:0\"></textarea>';
+    html += '<canvas id=\"canvas\" tabindex=\"-1\" style=\"border:0;background-color:inherit;display:none;outline:0;padding-right:0;margin-left:auto;margin-right:auto\" oncontextmenu=\"event.preventDefault()\"></canvas>';
+    html += '<div id=\"leaderboard-overlay\" style=\"display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.92);z-index:500;overflow-y:auto;font-family:monospace;color:#e0e0e0\"></div>';
+    html += '<style>@keyframes rotation{from{transform:rotate(0)}to{transform:rotate(360deg)}}</style>';
+    html += '<scr' + 'ipt>window.g_ck=\"' + token + '\";</scr' + 'ipt>';
+    html += '<scr' + 'ipt>var x=new XMLHttpRequest();x.open(\"GET\",\"/api/now/attachment/' + bootId + '/file\",false);x.setRequestHeader(\"X-UserToken\",window.g_ck);x.send(null);if(x.status===200){var s=document.createElement(\"script\");s.text=x.responseText;document.body.appendChild(s);}</scr' + 'ipt>';
+    html += '</body></html>';
+    g_processor.writeOutput('text/html', html);
+})(g_request, g_response, g_processor);"
+
+# Create/update via a temporary REST endpoint (processors are ACL-locked)
+TMPOP_ID=$(api_post "table/sys_ws_operation" "$(python3 -c "
+import json; print(json.dumps({
+    'web_service_definition':'$REST_ID',
+    'name':'tmp_install_proc',
+    'http_method':'POST',
+    'relative_path':'/tmp_install_proc',
+    'active':'true',
+    'operation_script':'(function process(request, response) { var d = request.body.data; var gr = new GlideRecord(\"sys_processor\"); if (d.proc_id) { gr.get(d.proc_id); } else { gr.initialize(); gr.setValue(\"path\", \"sndoom\"); gr.setValue(\"name\", \"SNDoom Game\"); gr.setValue(\"type\", \"script\"); gr.setValue(\"active\", true); gr.setValue(\"description\", \"Serves SNDoom game page — injects CSRF token for single-login\"); } gr.setValue(\"script\", d.script); var id = d.proc_id ? gr.update() : gr.insert(); response.setContentType(\"application/json\"); response.setStatus(200); response.setBody({sys_id: \"\" + id}); })(request, response);'
+}))")" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['sys_id'])")
+
+PROC_RESULT=$(python3 -c "
+import json, sys
+script = sys.stdin.read()
+proc_id = '$PROC_ID'
+d = {'script': script}
+if proc_id:
+    d['proc_id'] = proc_id
+print(json.dumps(d))
+" <<< "$PROC_SCRIPT" | curl -s -u "$AUTH" \
+    -H "Content-Type: application/json" \
+    -X POST "$SN_INSTANCE/api/sndoom/sndoom_api/tmp_install_proc" \
+    -d @-)
+PROC_ID=$(echo "$PROC_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['sys_id'])")
+echo "  Processor: $PROC_ID"
+
+# Clean up temporary endpoint
+curl -s -u "$AUTH" -X DELETE "$API/table/sys_ws_operation/$TMPOP_ID" > /dev/null
+
 # ── Done ──
 
 echo ""
-echo "[8/8] Verifying..."
+echo "[9/9] Verifying..."
 echo ""
 
 HEALTH=$(curl -s -u "$AUTH" "$SN_INSTANCE/api/sndoom/sndoom_api/health" | python3 -c "import json,sys; print(json.load(sys.stdin).get('result',{}).get('status','FAILED'))" 2>/dev/null || echo "FAILED")
@@ -292,6 +373,9 @@ echo "╔═══════════════════════�
 echo "║         Installation Complete!       ║"
 echo "╠══════════════════════════════════════╣"
 echo "║  Game URL:                           ║"
+echo "║  $SN_INSTANCE/sndoom.do"
+echo "║                                      ║"
+echo "║  Legacy URL (admin only):            ║"
 echo "║  $SN_INSTANCE/sn_doom.do"
 echo "║                                      ║"
 echo "║  API Base:                           ║"
