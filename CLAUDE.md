@@ -83,7 +83,7 @@ SNDoom/
 
 ```bash
 # Deploy to a PDI
-./tools/install.sh https://devXXXXXX.service-now.com admin 'password'
+./tools/install.sh https://<instance>.service-now.com admin 'password'
 
 # Rebuild engine after changes
 cd src/engine/dwasm-src/build

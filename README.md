@@ -86,10 +86,10 @@ This produces three artifacts in `build/`: `index.js` (198KB), `index.wasm` (1.9
 ### Deploy
 
 ```bash
-./tools/install.sh https://devXXXXXX.service-now.com admin 'your_password'
+./tools/install.sh https://<instance>.service-now.com admin 'your_password'
 ```
 
-Then open `https://devXXXXXX.service-now.com/sndoom.do` in your browser (logged in).
+Then open `https://<instance>.service-now.com/sndoom.do` in your browser (logged in).
 
 The installer is idempotent -- run it again to update an existing deployment.
 

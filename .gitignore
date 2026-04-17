@@ -4,6 +4,7 @@ node_modules/
 # Build artifacts
 dist/
 build/
+build-native/
 *.wasm.map
 
 # ServiceNow credentials
@@ -30,3 +31,6 @@ Thumbs.db
 # Backup files
 *.bak
 *.bak.*
+
+# Internal RFI (cross-agent requests, not for public distribution)
+RFI/

@@ -108,7 +108,7 @@ curl -u admin:pass -H "Content-Type: application/json" \
 Re-run the installer. It detects existing objects and updates them:
 
 ```bash
-./tools/install.sh https://devXXXXXX.service-now.com admin 'password'
+./tools/install.sh https://<instance>.service-now.com admin 'password'
 ```
 
 ### Update Only the Bootstrap
